@@ -62,9 +62,9 @@ For speed, size, cost, accuracy or a score.
 2. Settle one number, which direction is better, and the target. Use the user's target when there is one.
 3. Build one command that prints the number last, for `--measure`. Run it several times and take the middle value, so that you know how much it moves by itself: that is `--min-gain`. Try it on an easy case and a hard one. If it cannot tell them apart, it measures the wrong thing. Have it print how much work it did and how many errors it met, because a fast run that did nothing also looks good.
 4. Write down the starting number, and check that the tests that must keep passing do pass. From here, leave the command alone.
-5. Find what limits the number now, and aim the change at that. "Load this later, because it holds up the first screen" is a reason. "Caching might help" is not.
-6. Change one thing and measure it the same way. Keep it only if the number moved by more than it moves by itself and the tests still pass. Otherwise undo all of it.
-7. After several misses in a row, change the kind of idea: remove work instead of speeding it up, put two near misses together, or read the source again.
+5. Find what limits the number now, and aim the change at that. "Load this later, because it holds up the first screen" is a reason. "Caching might help" is not. List the parts that the best known solutions to this kind of problem have, and what each would add here. Those are your first ideas, one a round, before any tuning.
+6. Change one thing and measure it the same way. Keep it only if the number moved by more than it moves by itself and the tests still pass. Otherwise undo all of it with `loop.py restore`.
+7. After two misses in a row, stop tuning constants and switch the **kind of approach** (algorithm, data layout, feature set, or problem split): remove work instead of speeding it up, combine two partial wins, or re-read the worst failing cases.
 
 Being right and simple comes before the number. Before you report a gain, say what made it, and rule out a warm cache, a smaller input or skipped work.
 

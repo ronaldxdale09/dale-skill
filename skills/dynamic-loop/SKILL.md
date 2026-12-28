@@ -1,12 +1,12 @@
 ---
 name: dynamic-loop
-description: "Autonomous improvement loop. Work toward a goal in rounds when the path is not known in advance: change one thing, measure it, keep only what is proven better, and carry what was learned into later loops. A script runs the check and keeps the best score, so \"done\" is proven and not claimed. Use when the user types /dynamic-loop, says \"dynamic loop\", or asks to keep trying, fixing, optimizing or improving until something is true or a number has moved. Not for running something on a timer."
+description: "Autonomous improvement loop. Work toward a goal in rounds when the path is not known in advance: change one thing, measure it, keep only what is proven better, and carry what was learned into later loops. A script runs the check, snapshots the best state and keeps the best score, so \"done\" is proven and not claimed. Use when the user types /dynamic-loop, says \"dynamic loop\", or asks to keep trying, fixing, optimizing or improving when the path is uncertain or takes multiple rounds. Not for trivial one-edit fixes or running something on a timer."
 argument-hint: "<what should be true, or what should improve> | resume | status | stop"
 hooks:
   Stop:
     - hooks:
         - type: command
-          command: 'for d in "${CLAUDE_PLUGIN_ROOT:-/none}" "${CLAUDE_PROJECT_DIR}/.claude" "$HOME/.claude"; do f="$d/skills/dynamic-loop/scripts/loop.py"; if [ -f "$f" ]; then exec python3 "$f" hook --called; fi; done'
+          command: 'for d in "${CLAUDE_SKILL_DIR:-/none}" "${CLAUDE_PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${CODEX_PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${CLAUDE_PROJECT_DIR:-.}/.agents/skills/dynamic-loop" "${CLAUDE_PROJECT_DIR:-.}/.claude/skills/dynamic-loop" "$HOME/.agents/skills/dynamic-loop" "$HOME/.claude/skills/dynamic-loop"; do f="$d/scripts/loop.py"; if [ -f "$f" ]; then exec python3 "$f" hook --called; fi; done'
           timeout: 20
 ---
 
@@ -31,17 +31,21 @@ The request: $ARGUMENTS
 `loop.py` means `python3 "<this skill's folder>/scripts/loop.py"`. The folder is the one this file is in: `${CLAUDE_SKILL_DIR}` where the harness fills that in.
 
 ```
-loop.py start --goal "..." [--check CMD] [--measure CMD --better higher|lower [--target N] [--min-gain N]] [--judge "what a reader looks at"]
-              [--protect FILE ...] [--work FILE ...] [--rounds 30] [--hours 8] [--check-timeout 900]
+loop.py start --goal "..." [--check CMD] [--measure CMD --better higher|lower [--target N] [--min-gain N] [--patience 3]]
+              [--judge "what a reader looks at"] [--protect FILE ...] [--work FILE ...]
+              [--rounds 30] [--hours 8 | --minutes N] [--check-timeout 900]
 loop.py round --did "..." --why "what the last result showed" [--evidence "path or commit"] [--no-check "why"]
+loop.py restore [--to best|start] [--force]
+loop.py diff [--to best|start]
 loop.py prove --broke "what you broke on purpose"
 loop.py verdict pass|fail --by "who" --found "what they said"
 loop.py wait --for "..."
 loop.py done --evidence "what you looked at and saw"
 loop.py stop --reason needs-user|unreachable|not-worth-it|limit|asked --note "..."
 loop.py lesson ["..." --evidence "..." [--everywhere]] [--drop ID]
-loop.py resume [ID] [--rounds MORE] [--hours MORE]
+loop.py resume [ID] [--rounds MORE] [--hours MORE | --minutes MORE]
 loop.py status [--all]
+loop.py clean [--days 30]
 ```
 
 ## Start
@@ -52,19 +56,26 @@ loop.py status [--all]
 	| The goal is | Use | It can close when |
 	| --- | --- | --- |
 	| True or false | `--check`, a command that passes only when the goal is met | it passes, and was seen to fail |
-	| A number to improve | `--measure`, a command whose last line holds that one number, with `--check` as a guard that passes now and must keep passing | it is at its best score and meets the target, or shows a real gain when there is no target |
-	| Something no command can tell | `--judge`, what a fresh reader looks at | a reader who did not do the work passes it as it is now |
+	| A number to improve | `--measure`, a command whose last line holds that one number, with `--check` as a guard that passes now and must keep passing | it is at its best score and meets the target. With no target, three different ideas in a row have to miss first (pass `--patience 5` for open-ended "as good as you can" goals) |
+	| Something no command can tell | `--judge`, what a fresh reader looks at | a reader who did not do the work passes it as it is now. If your harness cannot spawn a fresh reader, stop with `needs-user` when independent judgment is needed |
 
-3. Open the loop. `--protect` what defines success, such as tests and benchmarks. `--work` is what you are there to change. Every file the command names has to be one or the other, also a test you have yet to write.
+3. Open the loop. `--protect` what defines success, such as tests and benchmarks (even if your test runner takes no path argument). `--work` is what you are there to change. Every file the command names has to be one or the other, also a test you have yet to write.
 
 	```
-	loop.py start --goal "Search answers faster" --measure "python3 bench/search.py" --better lower --target 120 --min-gain 5 --check "pytest -q tests/search" --protect bench tests/search
+	# Check: bug fix or behaviour
+	loop.py start --goal "Expired cards return a clear decline" --check "pytest -q tests/checkout" --protect tests/checkout --work src/checkout.py
+
+	# Measure: speed, size, accuracy or score
+	loop.py start --goal "Search answers faster" --measure "python3 bench/search.py" --better lower --target 120 --min-gain 5 --check "pytest -q tests/search" --protect bench tests/search --work src/search.py
+
+	# Judge: clarity, design or copy
+	loop.py start --goal "Onboarding guide is clear to a first-time user" --judge "Can a new reader set up and run the app without guessing?" --work docs/onboarding.md
 	```
 
 4. Exploring, solving and trying ideas are rounds too. Do them inside the loop.
 5. Read the starting result and any lessons it prints. Drop a lesson that this run shows to be wrong.
 
-The limits are 30 rounds and 8 hours. Change them when the user gives a budget.
+The limits are 30 rounds and 8 hours. When the user gives a time, pass it as `--minutes`, and set `--target` only when the user gave a number. You cannot feel time pass: the clock `loop.py` prints is the only one to go by, and there is usually far more left than you think.
 
 ## Each round
 
@@ -72,7 +83,7 @@ The limits are 30 rounds and 8 hours. Change them when the user gives a budget.
 2. **Decide.** Find the row that matches. Say it in one line.
 3. **Do one thing**, small enough that its result has one explanation.
 4. **Record** it with `loop.py round`. It runs the check and the measure, and says when results repeat. If it may run longer than your command limit, raise the limit or run it in the background and wait. Use `--no-check` only when this round could not change the result.
-5. **Keep or undo.** Keep what moved the check or set a new best score, and save that state: a commit if commits are allowed, a copy if not. Undo the rest in full. A change that might help is not kept.
+5. **Keep or undo.** `loop.py` saves the work automatically at `start`, on every new best score, and on a passing check. Keep what moved the check or set a new best score; commit if commits are allowed. Undo losing rounds in full with `loop.py restore` (inspect changes first with `loop.py diff`). A change that might help is not kept.
 
 | The last round showed | Next move | Section in `moves.md` |
 | --- | --- | --- |
@@ -82,7 +93,6 @@ The limits are 30 rounds and 8 hours. Change them when the user gives a budget.
 | A failure you cannot explain | Stop changing things. Trace it back to the first place it goes wrong | Trace the failure |
 | You cannot tell what happened | Fix how you observe it first | See what is happening |
 | The score did not beat the best | Undo it. Look at where the score is lost before the next idea | Move a number |
-| No new best for three rounds | Stop tuning. Question the approach, the measure, or a limit you took for granted | Question the assumption |
 | Two or three ways could work | Try them side by side in separate copies and let the results choose | Compare the ways |
 | Several pieces that do not depend on each other | Give each to a helper with its own copy, then review each result | Share the work |
 | It is much bigger than it looked | Split it and take the riskiest unknown first | Break it down |
@@ -92,6 +102,8 @@ The limits are 30 rounds and 8 hours. Change them when the user gives a budget.
 | It passed too easily | Suspect the check. Break the work on purpose and run `prove` | Look at the real thing |
 | The check passes | `prove` it once, look at the real thing yourself, then `done` | Look at the real thing |
 | The goal cannot be met, or what is left costs more than it is worth | Stop and say so, with the evidence | |
+
+**With a measure, get a simple version in early, then keep going until the script lets you finish.** Before each idea, look at where the score is lost: which cases, how much each costs, what a perfect answer would score. Go for the biggest loss first, and change the kind of approach before you tune the numbers in it. Judge on data that was not used to build the answer, or you will measure memory.
 
 Pick again every round. Read a named section the first time its row comes up.
 
@@ -111,10 +123,10 @@ A test that passes whatever the code does is worse than none, because the loop w
 
 Do not end the turn while the loop is open and nothing is running. A hook enforces this in some harnesses only.
 
-- **Met.** Go back to the best state, look at the real thing, then run `done`. It runs everything again and refuses if the goal is not met. When a mistake would be costly, first let a fresh helper try to break the result, without your reasoning.
-- **Not met.** Run `stop` with where it stands and what would unblock it. An honest stop is a good result. A first working version is not the best one: with no target, go on while cheap untried ideas remain.
+- **Met.** Go back to the best state (`loop.py restore` if needed), look at the real thing, then run `done`. It runs everything again and refuses if the goal is not met. When a mistake would be costly, first let a fresh helper try to break the result, without your reasoning.
+- **Not met.** Run `stop` with where it stands and what would unblock it. An honest stop is a good result.
 
-Never weaken the check, special-case its inputs, skip a test or redefine the goal so that it passes. If the check itself is wrong, say so and fix it as its own round. `done` has a flag to explain each exception (`--check-changed`, `--never-failed`, `--worse-than-best`). Repeat any you use in the report.
+Never weaken the check, special-case its inputs, skip a test or redefine the goal so that it passes. If the check itself is wrong, say so and fix it as its own round. `done` has a flag to explain each exception (`--check-changed`, `--never-failed`, `--worse-than-best`, `--best-possible`). Repeat any you use in the report.
 
 When it closes, ask what would have saved rounds. If a later loop here would need it, keep it with `lesson` and its evidence. Most runs teach one or none.
 

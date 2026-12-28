@@ -19,7 +19,7 @@ Left to loop on their own, agents tend to fail in four ways. A small script, [`l
 | --- | --- |
 | It says "done" when it is not | `done` runs the check again and refuses if it fails |
 | It writes tests that cannot fail | `done` refuses a check that was never seen to fail, and `prove` tests the check by breaking the work |
-| It piles up changes that did not help | The script keeps the best score, says when to undo a round, and refuses `done` below the best |
+| It piles up changes that did not help | The script keeps the best score, snapshots the best state so `restore` can undo a losing round in full, and refuses `done` below the best |
 | It edits the benchmark or the test to win | Files that define success are declared at the start, and `done` refuses if they changed |
 | It tries the same fix again and again | Repeated results and plateaus are spotted, and the agent is told to change its approach |
 
@@ -137,10 +137,10 @@ Say what should be true, or what should improve. The agent chooses the check, op
 A loop is judged in one of three ways:
 
 - **Check**: a command that passes only when the goal is met.
-- **Measure**: a command that prints a number to raise or lower, with a check as a guard for what must not break.
-- **Judge**: for things no command can tell, what a fresh reader should look at. It needs a passing verdict, which is void as soon as the work changes.
+- **Measure**: a command that prints a number to raise or lower, with a check as a guard for what must not break. With no target, three different ideas in a row have to miss before `done` accepts it (`--patience N` changes that).
+- **Judge**: for things no command can tell, what a fresh reader should look at. It needs a passing verdict from a separate reader, which is void as soon as the work changes.
 
-By default it stops after 30 rounds or 8 hours. Give a budget in your request to change that. Starting a loop does not give it permission to push, deploy, delete data, spend money or message anyone.
+By default it stops after 30 rounds or 8 hours. Give a budget in your request (rounds, hours or minutes) to change that. `loop.py` snapshots the best work state automatically so losing rounds can be undone with `restore` and inspected with `diff`, and old closed loops can be pruned with `clean`. Starting a loop does not give it permission to push, deploy, delete data, spend money or message anyone.
 
 ### A real run
 
@@ -180,7 +180,7 @@ A test that cannot fail is worse than no test in a loop, because the loop will s
 - Test what a user or caller would see, not that a mock was called.
 - Delete a test that cannot fail.
 
-This repo is held to the same rules. To test the tests, `loop.py` is broken on purpose in more than 60 ways, and every break has to be caught.
+This repo is held to the same rules. To test the tests, `loop.py` is broken on purpose in more than 80 ways, and every break has to be caught (run in CI as well).
 
 ```bash
 python3 skills/dynamic-loop/scripts/test_loop.py
@@ -191,8 +191,7 @@ python3 evals/sabotage.py
 
 - It stops mistakes and shortcuts, not an agent set on cheating. An agent that can run commands could edit the loop's own files.
 - It cannot know whether a check is the right one for your goal. Read the check in the report.
-- It records who gave a verdict but cannot confirm that a separate reader gave it.
-- It says when to undo a change. The agent does the undoing.
+- It records who gave a verdict and rejects obvious self-names, but cannot prove that a separate reader gave it.
 - Refusals can be overridden with a reason, which goes in the log and the report.
 
 ## Where it keeps things

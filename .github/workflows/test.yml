@@ -19,3 +19,5 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python skills/dynamic-loop/scripts/test_loop.py
+      - if: matrix.os == 'ubuntu-latest' && matrix.python == '3.13'
+        run: python evals/sabotage.py

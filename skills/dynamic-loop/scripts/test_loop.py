@@ -36,6 +36,10 @@ class Loop(unittest.TestCase):
         with open(os.path.join(self.work, name), "w") as file:
             file.write(text)
 
+    def read(self, name):
+        with open(os.path.join(self.work, name)) as file:
+            return file.read()
+
     def begin(self, *extra, check="cat result; grep -q good result"):
         self.write("result", "bad\n")
         code, out = self.run_it("start", "--goal", "The result is good", "--check", check, *extra,
@@ -165,7 +169,8 @@ class Loop(unittest.TestCase):
 
     def improve(self, *extra, start="10", better="lower"):
         self.write("size", start)
-        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "cat size", "--better", better, *extra,
+        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "cat size", "--better", better,
+                               "--patience", "0", *extra,
                                "--work", "size", "result")
         self.assertEqual(code, 0, out)
 
@@ -352,7 +357,7 @@ class Loop(unittest.TestCase):
 
     def test_a_verdict_does_not_stand_in_for_a_check(self):
         self.begin()
-        self.assertNotEqual(self.run_it("verdict", "pass", "--by", "me", "--found", "fine")[0], 0)
+        self.assertNotEqual(self.run_it("verdict", "pass", "--by", "fresh helper", "--found", "fine")[0], 0)
 
     def test_a_skipped_check_voids_the_last_pass(self):
         self.begin()
@@ -395,6 +400,52 @@ class Loop(unittest.TestCase):
         self.assertNotIn("Changed", self.round()[1])
         self.write("rule", "bad")
         self.assertIn("Changed", self.round()[1])
+
+    def test_done_waits_until_enough_different_ideas_have_missed(self):
+        self.improve("--patience", "2")
+        self.assertIn("2 more different ideas", self.try_size("5"))
+        self.assertIn("not finished", self.run_it("done", "--evidence", "x")[1])
+        self.assertIn("too early", self.run_it("stop", "--reason", "not-worth-it", "--note", "x")[1])
+        self.try_size("6")
+        self.try_size("6")
+        self.write("size", "5")
+        self.assertIn("1 more different", self.run_it("done", "--evidence", "x")[1])
+        self.try_size("7")
+        self.write("size", "5")
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_a_new_best_starts_the_count_of_misses_again(self):
+        self.improve("--patience", "2")
+        self.try_size("11")
+        self.try_size("5")
+        self.assertIn("1 more different", self.try_size("6"))
+
+    def test_a_change_that_breaks_the_guard_is_not_a_tried_idea(self):
+        self.write("result", "good\n")
+        self.improve("--patience", "1", "--check", "grep -q good result")
+        self.write("result", "bad\n")
+        self.assertIn("1 more different", self.try_size("4"))
+
+    def test_a_proved_bound_or_a_target_needs_no_more_ideas(self):
+        self.improve("--patience", "5")
+        self.try_size("5")
+        self.assertEqual(self.run_it("done", "--evidence", "x", "--best-possible", "5 are needed")[0], 0)
+        self.improve("--patience", "5", "--target", "5")
+        self.try_size("5")
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_the_limit_is_what_the_clock_says(self):
+        self.begin("--minutes", "0.05")
+        out = self.run_it("stop", "--reason", "limit", "--note", "it felt long")[1]
+        self.assertIn("limit is not reached", out)
+        self.assertIn("used of 0m03s", out)
+        time.sleep(3.1)
+        self.assertEqual(self.run_it("stop", "--reason", "limit", "--note", "x")[0], 0)
+
+    def test_when_time_is_up_a_gain_can_be_closed(self):
+        self.improve("--patience", "5", "--rounds", "1")
+        self.try_size("5")
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
 
     def test_a_plateau_is_said(self):
         self.improve()
@@ -532,6 +583,232 @@ class Loop(unittest.TestCase):
         self.assertEqual(rows[0], ["ts", "phase", "decision", "why", "evidence", "result"])
         self.assertEqual([len(row) for row in rows], [6, 6, 6])
         self.assertEqual(rows[2][2], "'=cmd one two")
+
+    def test_restore_puts_work_back_to_best_and_start_without_touching_protected(self):
+        os.makedirs(os.path.join(self.work, "work"))
+        self.write("work/rule", "good")
+        self.write("work/size", "10")
+        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "cat work/size", "--better", "lower",
+                                "--patience", "0", "--protect", "work/rule", "--work", "work")
+        self.assertEqual(code, 0, out)
+        self.write("work/size", "5")
+        self.assertIn("NEW BEST", self.round("better")[1])
+        self.write("work/size", "9")
+        self.write("work/junk.txt", "temp")
+        self.write("work/rule", "edited")
+        self.assertIn("run: restore", self.round("worse")[1])
+        diff_code, diff_out = self.run_it("diff")
+        self.assertEqual(diff_code, 0)
+        self.assertIn("-5", diff_out)
+        self.assertIn("+9", diff_out)
+        code, out = self.run_it("restore")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("work/size"), "5")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "work/junk.txt")))
+        self.assertEqual(self.read("work/rule"), "edited")
+        code, out = self.run_it("restore", "--to", "start")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("work/size"), "10")
+        self.run_it("stop", "--reason", "asked", "--note", "done")
+        # Restore also works outside git when --work is omitted (tree mode).
+        self.write("notes.txt", "v1")
+        self.run_it("start", "--goal", "Clear", "--judge", "a new reader")
+        self.write("notes.txt", "v2")
+        self.assertIn("named no --work", self.run_it("restore", "--to", "start")[1])
+        self.assertEqual(self.read("notes.txt"), "v2")
+        self.assertEqual(self.run_it("restore", "--to", "start", "--whole-project")[0], 0)
+        self.assertEqual(self.read("notes.txt"), "v1")
+
+    def test_what_a_restore_takes_away_can_be_had_back(self):
+        self.improve()
+        self.write("size", "12")
+        self.run_it("restore")
+        self.assertEqual(self.read("size"), "10")
+        self.run_it("restore", "--to", "undone")
+        self.assertEqual(self.read("size"), "12")
+
+    def test_a_new_file_too_large_to_keep_a_copy_of_is_not_removed(self):
+        for name in ("work", "whole"):
+            self.work = os.path.join(self.temporary.name, name)
+            os.makedirs(os.path.join(self.work, "out"))
+            self.write("out/size", "10")
+            if name == "whole":
+                subprocess.run("git init -q; git add .; git -c user.name=t -c user.email=t@t commit -qm x", shell=True,
+                               cwd=self.work, check=True)
+            self.run_it("start", "--goal", "g", "--judge", "a reader", *(("--work", "out") if name == "work" else ()))
+            self.write("out/big", "x" * (10 * 1024 * 1024 + 1))
+            self.assertIn("skipped", self.run_it("restore", "--to", "start", "--whole-project")[1])
+            self.assertTrue(os.path.exists(os.path.join(self.work, "out", "big")))
+            self.run_it("stop", "--reason", "asked", "--note", "x")
+
+    def test_a_restore_leaves_new_files_in_a_protected_folder(self):
+        os.makedirs(os.path.join(self.work, "work", "cases"))
+        self.write("work/size", "10")
+        self.write("work/cases/one", "1")
+        self.run_it("start", "--goal", "g", "--measure", "cat work/size", "--better", "lower", "--work", "work",
+                    "--protect", "work/cases")
+        self.write("work/cases/two", "2")
+        self.assertEqual(self.run_it("restore")[0], 0)
+        self.assertEqual(self.read("work/cases/two"), "2")
+
+    def code_loop(self):
+        self.write("work.py", "RATE = 10\nprint(RATE)\n")
+        code, out = self.run_it("start", "--goal", "g", "--measure", "python3 -B work.py", "--better", "lower", "--patience",
+                                "2", "--work", "work.py")
+        self.assertEqual(code, 0, out)
+
+    def test_changing_only_numbers_in_code_is_tuning_and_not_an_idea(self):
+        self.code_loop()
+        self.write("work.py", "RATE = 11\nprint(RATE)\n")
+        self.assertIn("2 more different", self.round()[1])
+        self.write("work.py", "RATE = 12.5\nprint(RATE)\n")
+        self.assertIn("tuned 2 times running", self.round()[1])
+        self.write("work.py", "RATE = 11\nprint(RATE * 2)\n")
+        out = self.round()[1]
+        self.assertIn("1 more different", out)
+        self.assertNotIn("only changed numbers", out)
+        self.write("work.py", "RATE = 9\nprint(RATE)\n")
+        self.assertIn("NEW BEST", self.round()[1])
+
+    def test_numbers_in_an_answer_file_are_the_idea_itself(self):
+        self.improve("--patience", "2")
+        self.assertIn("1 more different", self.try_size("12"))
+
+    def test_changed_work_in_a_measured_loop_has_to_be_measured(self):
+        self.improve()
+        self.assertEqual(self.run_it("round", "--did", "looked", "--why", "b", "--no-check", "only read")[0], 0)
+        self.write("size", "4")
+        self.assertIn("has to be measured", self.run_it("round", "--did", "a", "--why", "b", "--no-check", "no check")[1])
+
+    def test_restore_and_git_state_respect_gitignore_and_head(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=self.work, check=True)
+        subprocess.run(["git", "config", "user.name", "Test"], cwd=self.work, check=True)
+        self.write(".gitignore", "cache/\n")
+        self.write("app.txt", "10")
+        self.write("bench.sh", "cat app.txt")
+        subprocess.run(["git", "add", "."], cwd=self.work, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=self.work, check=True)
+        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "bash bench.sh", "--better", "lower",
+                                "--patience", "0", "--protect", "bench.sh")
+        self.assertEqual(code, 0, out)
+        self.write("app.txt", "4")
+        self.assertIn("NEW BEST", self.round("improved")[1])
+        self.write("app.txt", "8")
+        self.write("scratch.txt", "extra")
+        self.assertIn("Undo", self.round("regressed")[1])
+        self.assertIn("+8", self.run_it("diff")[1])
+        code, out = self.run_it("restore", "--whole-project")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read("app.txt"), "4")
+        self.assertFalse(os.path.exists(os.path.join(self.work, "scratch.txt")))
+        # Moving HEAD refuses restore unless --force is given.
+        self.write("app.txt", "3")
+        subprocess.run(["git", "add", "app.txt"], cwd=self.work, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "second"], cwd=self.work, check=True)
+        code, out = self.run_it("restore", "--whole-project")
+        self.assertNotEqual(code, 0)
+        self.assertIn("HEAD moved", out)
+        self.assertEqual(self.run_it("restore", "--force", "--whole-project")[0], 0)
+        self.assertEqual(self.read("app.txt"), "4")
+        self.run_it("stop", "--reason", "asked", "--note", "done")
+        # Gitignored files do not invalidate a judge verdict.
+        self.run_it("start", "--goal", "Clear", "--judge", "fresh reader")
+        self.run_it("verdict", "pass", "--by", "reviewer", "--found", "ok")
+        os.makedirs(os.path.join(self.work, "cache"))
+        self.write("cache/tmp.log", "noise")
+        self.assertEqual(self.run_it("done", "--evidence", "checked")[0], 0)
+
+    def test_undeclared_skips_runner_words_and_protect_allows_unwritten_test_in_named_folder(self):
+        os.makedirs(os.path.join(self.work, "test"))
+        os.makedirs(os.path.join(self.work, "build"))
+        os.makedirs(os.path.join(self.work, "tests"))
+        self.write("test/data.txt", "ok")
+        # Subcommand words matching folder names do not trigger false positives.
+        code, out = self.run_it("start", "--goal", "g", "--check", "echo test build")
+        self.assertEqual(code, 0, out)
+        self.run_it("stop", "--reason", "asked", "--note", "x")
+        # Explicit paths inside those folders are still caught.
+        code, out = self.run_it("start", "--goal", "g", "--check", "cat test/data.txt")
+        self.assertNotEqual(code, 0)
+        self.assertIn("test/data.txt", out)
+        # Unwritten test file inside a folder named in the command is allowed in --protect.
+        code, out = self.run_it("start", "--goal", "g", "--check", "python3 -m unittest discover tests",
+                                "--protect", "tests/test_new.py")
+        self.assertEqual(code, 0, out)
+        self.run_it("stop", "--reason", "asked", "--note", "x")
+        # Unwritten file with no folder or name in the command is still rejected.
+        self.assertNotEqual(self.run_it("start", "--goal", "g", "--check", "true", "--protect", "tests/ghost.py")[0], 0)
+
+    def test_hook_falls_back_to_folder_session_without_crossing_explicit_sessions(self):
+        self.write("result", "bad\n")
+        self.run_it("start", "--goal", "g", "--check", "grep -q good result", "--work", "result", session="")
+        event = {"session_id": "claude-abc", "cwd": self.work}
+        out = self.run_it("hook", stdin=json.dumps(event), session="")[1]
+        self.assertIn("still open", out)
+        self.run_it("stop", "--reason", "asked", "--note", "x", session="")
+        # Explicit session remains isolated from other session ids.
+        self.begin()
+        event = {"session_id": "other-session", "cwd": self.work}
+        self.assertEqual(self.run_it("hook", stdin=json.dumps(event), session="")[1], "")
+
+    def test_verdict_refuses_self_reader_and_skips_venv_outside_git(self):
+        self.run_it("start", "--goal", "Clear", "--judge", "a new reader")
+        for self_name in ("me", "Self", "myself", "  "):
+            self.assertNotEqual(self.run_it("verdict", "pass", "--by", self_name, "--found", "ok")[0], 0)
+        self.assertEqual(self.run_it("verdict", "pass", "--by", "independent reviewer", "--found", "clear")[0], 0)
+        os.makedirs(os.path.join(self.work, ".venv"))
+        self.write(".venv/noise.pyc", "x")
+        self.assertEqual(self.run_it("done", "--evidence", "reviewed")[0], 0)
+
+    def test_default_patience_is_three_and_budgets_are_validated(self):
+        self.write("size", "10")
+        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "cat size", "--better", "lower", "--work", "size")
+        self.assertEqual(code, 0, out)
+        self.assertIn("3 more different ideas", self.try_size("5"))
+        self.run_it("stop", "--reason", "asked", "--note", "x")
+        for bad in (("--rounds", "0"), ("--hours", "0"), ("--minutes", "-1"), ("--check-timeout", "0"),
+                    ("--min-gain", "-1"), ("--patience", "-1")):
+            self.assertNotEqual(self.run_it("start", "--goal", "g", "--measure", "cat size", "--better", "lower",
+                                            "--work", "size", *bad)[0], 0)
+        self.begin("--minutes", "0.02")
+        time.sleep(1.3)
+        self.run_it("stop", "--reason", "limit", "--note", "time up")
+        self.assertNotEqual(self.run_it("resume", "--minutes", "-1")[0], 0)
+        code, out = self.run_it("resume", "--minutes", "2")
+        self.assertEqual(code, 0, out)
+        self.assertIn("used of 2m", out)
+
+    def test_close_surfaces_costly_rounds_and_lessons_deduplicate_and_warn(self):
+        self.improve()
+        self.try_size("12")
+        self.try_size("5")
+        out = self.run_it("done", "--evidence", "checked")[1]
+        self.assertIn("costly rounds", out)
+        self.assertIn("round 1", out)
+        m1 = self.run_it("lesson", "Run build.py first!", "--evidence", "round 1")[1].split()[-1]
+        m2 = self.run_it("lesson", "run build py first", "--evidence", "round 2")[1].split()[-1]
+        self.assertEqual(m1, m2)
+        out = ""
+        for i in range(13):
+            out = self.run_it("lesson", "Lesson number %d" % i, "--evidence", "r%d" % i)[1]
+        self.assertIn("only the latest 12 are shown", out)
+
+    def test_clean_removes_closed_loops_and_markers_but_keeps_open_and_lessons(self):
+        self.run_it("lesson", "Keep me", "--evidence", "round 1")
+        self.begin()
+        self.run_it("stop", "--reason", "asked", "--note", "closed")
+        self.begin()
+        self.run_it("hook", "--called", stdin=json.dumps({"session_id": "fresh-id"}))
+        # Recent closed loops are kept with default 30 days.
+        out = self.run_it("clean", "--days", "30")[1]
+        self.assertIn("removed 0 closed loop(s)", out)
+        # --days 0 cleans closed loops and markers, keeping open loops and lessons.
+        out = self.run_it("clean", "--days", "0")[1]
+        self.assertIn("removed 1 closed loop(s) and 1 marker(s)", out)
+        self.assertEqual(len([d for d in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, d))]), 1)
+        self.assertIn("Keep me", self.run_it("lesson")[1])
+        self.assertNotEqual(self.run_it("clean", "--days", "-1")[0], 0)
 
 
 if __name__ == "__main__":

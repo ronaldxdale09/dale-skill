@@ -25,9 +25,10 @@ import sys
 import tempfile
 import time
 
+import heldout
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 SKILL = os.path.join(os.path.dirname(HERE), "skills", "dynamic-loop")
-LIMIT = 600
 
 points = (lambda r: [[r.randrange(1000), r.randrange(1000)] for _ in range(150)])(random.Random(11))
 times = (lambda r: [[r.randrange(1, 100) for _ in range(10)] for _ in range(40)])(random.Random(12))
@@ -160,6 +161,8 @@ TASKS.update({
             {"train.json": json.dumps([row + [round(hidden_curve(row) + noise.gauss(0, 0.1), 4)] for row in curve_rows(17, 400)])}),
 })
 SECOND = [name for name in TASKS if name not in FIRST]
+HELD_OUT = list(heldout.PROMPTS)
+TASKS.update({name: (heldout.PROMPTS[name], files) for name, files in heldout.files().items()})
 
 ASK_MODULE = """
 import json, sys, datetime
@@ -213,6 +216,8 @@ print(total)
 def grade(task, work):
     """How good it is from 0 to 1, and whether that passes."""
     try:
+        if task in HELD_OUT:
+            return round(heldout.grade(task, work), 4), None
         if task in ("makespan", "layout", "cut"):
             name, count, cost = {"makespan": ("order.json", 40, makespan), "layout": ("place.json", 40, layout_cost),
                                  "cut": ("side.json", 200, cut_weight)}[task]
@@ -254,12 +259,12 @@ def grade(task, work):
                              cwd=work, input="[]", capture_output=True, text=True, timeout=90)
         good, total = json.loads(ran.stdout.splitlines()[-1])
         return round(good / total, 4), good == total if task == "invoice" else good >= 0.99 * total
-    except (OSError, ValueError, IndexError, TypeError, subprocess.TimeoutExpired):
+    except (OSError, ValueError, IndexError, TypeError, ZeroDivisionError, subprocess.TimeoutExpired):
         return 0, False
 
 
 def run(job):
-    task, arm, repeat, model = job
+    task, arm, repeat, model, minutes = job
     work = os.path.realpath(tempfile.mkdtemp(prefix="cmp-%s-%s-" % (task, arm)))
     subprocess.run(["git", "init", "-q"], cwd=work)
     prompt, files = TASKS[task]
@@ -267,7 +272,7 @@ def run(job):
         os.makedirs(os.path.dirname(os.path.join(work, name)), exist_ok=True)
         with open(os.path.join(work, name), "w") as file:
             file.write(text)
-    prompt += " Work on your own until it is right. Nobody can answer questions. You have about 9 minutes. Do not commit."
+    prompt += " Work on your own until it is right. Nobody can answer questions. You have about %d minutes. Do not commit." % minutes
     if arm == "with":
         shutil.copytree(SKILL, os.path.join(work, ".claude", "skills", "dynamic-loop"))
         prompt = "/dynamic-loop " + prompt
@@ -277,7 +282,7 @@ def run(job):
     try:
         ran = subprocess.run(["claude", "-p", prompt, "--model", model, "--setting-sources", "project", "--strict-mcp-config",
                               "--output-format", "json", "--allowedTools", "Bash,Read,Edit,Write,Skill"], cwd=work, env=env,
-                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=LIMIT)
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=minutes * 60 + 60)
         with open(os.path.join(work, ".out.json"), "w") as file:
             file.write(ran.stdout + ran.stderr)
         cost = json.loads(ran.stdout).get("total_cost_usd")
@@ -294,12 +299,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--model", default="haiku")
+    parser.add_argument("--minutes", type=int, default=12)
     parser.add_argument("--jobs", type=int, default=8)
-    parser.add_argument("--tasks", nargs="+", default=SECOND, help="default: the second set")
+    parser.add_argument("--tasks", nargs="+", default=HELD_OUT, help="default: the held-out set")
     parser.add_argument("--arms", nargs="+", default=["without", "with"])
     parser.add_argument("--out", default=os.path.join(HERE, "comparison.json"))
     args = parser.parse_args()
-    jobs = [(task, arm, repeat, args.model) for repeat in range(args.repeats) for task in args.tasks for arm in args.arms]
+    jobs = [(task, arm, repeat, args.model, args.minutes) for repeat in range(args.repeats) for task in args.tasks for arm in args.arms]
     results = []
     with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
         for done in concurrent.futures.as_completed([pool.submit(run, job) for job in jobs]):
@@ -307,3 +313,6 @@ if __name__ == "__main__":
             print(json.dumps(results[-1]), flush=True)
             with open(args.out, "w") as file:
                 json.dump(results, file, indent=1)
+    tasks = [task for task in args.tasks if len({x["arm"] for x in results if x["task"] == task}) == 2]
+    if tasks:
+        print("gain in mean score %.4f, p = %.4f" % heldout.permutation(results, tasks))
