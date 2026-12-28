@@ -68,7 +68,7 @@ flowchart LR
     end
     subgraph runs ["Across runs: the loop gets better"]
         direction LR
-        r["run"] --> l["lesson<br/>+ evidence"] --> n["next run<br/>starts ahead"] --> r
+        r["run"] --> l["lesson<br/>+ evidence"] --> n["next run starts<br/>with the lesson"] --> r
     end
     run --> runs
 ```
