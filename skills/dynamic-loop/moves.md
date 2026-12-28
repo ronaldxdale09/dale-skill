@@ -105,7 +105,7 @@ For work that turned out much bigger than it looked.
 
 For when something is still running and nothing else is useful. Record the round with `--no-check "still running"`.
 
-- **Your harness wakes you when a background command ends** (Claude Code does). Start one that ends when the thing happens, run `loop.py wait --for "..."` and end the turn. For something only time will bring, schedule a wake that runs this skill with `resume`.
+- **Your harness wakes you when a background command ends** (Claude Code and Antigravity do). Start one that ends when the thing happens, run `loop.py wait --for "..."` and end the turn. For something only time will bring, schedule a wake that runs this skill with `resume`.
 - **It does not.** Run the command in the foreground with a time limit. If it takes longer than you are allowed, run `loop.py wait --for "..."`, end the turn, and tell the user what you are waiting for and that `resume` goes on from here.
 
 Never sit in a sleep loop checking. On waking, start at Look, because the world has moved.

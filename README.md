@@ -4,12 +4,22 @@
 
 An autonomous improvement loop for coding agents. Give it a goal. The agent changes one thing, measures it, keeps it only if it is proven better, and decides the next move from what just happened. What it learns carries into the next run.
 
-It works in Claude Code, Codex, Grok Build, OpenCode and other tools that read `SKILL.md` skills. MIT licensed.
+It works in Antigravity, Claude Code, Codex, Grok Build, OpenCode and other tools that read `SKILL.md` skills. MIT licensed.
 
 ```
 /dynamic-loop Checkout works with an expired card
 /dynamic-loop Get the search benchmark under 120 ms without breaking a test
 ```
+
+### How it differs from `/loop` and `/goal`
+
+| | `/loop` | `/goal` | `/dynamic-loop` |
+| --- | --- | --- | --- |
+| **Built for** | Repeating a prompt or check on a timer (polling PRs, builds, status) | Staying persistent on a long-running task until the agent thinks it is done | Iterative fixing and optimization when the path is uncertain and the result must be proven |
+| **Next step** | Runs the same instruction again on a schedule | Free-form prompt persistence; the model chooses what to do and when to stop | Adaptive move table based on what the last round showed (undo misses, test assumptions on repeats, switch approach on plateaus) |
+| **Proof of "done"** | None built in | Self-reported by the model | Enforced by `loop.py` + `Stop` hook: re-runs checks on `done`, requires seeing a check fail (`prove`), rejects edited `--protect` files, and tracks noise (`--min-gain`) & patience |
+| **Rollback** | None | Manual, if the model remembers | Automatic best-state checkpoints with `loop.py restore` and `loop.py diff` |
+| **Across runs** | Stateless | Single run | Carries evidence-backed project lessons into later loops |
 
 ## Why
 
@@ -67,11 +77,21 @@ flowchart LR
     run --> runs
 ```
 
-This borrows the shape of recursive self-improvement, not the full thing. No model is trained, and nothing rewrites itself unseen. When a loop closes, `loop.py` surfaces the rounds that failed or were undone so the agent can capture real project traps as short lessons in a file you can read. Each lesson needs evidence, near-duplicates are merged, stale ones can be dropped, and the skill tells the agent not to edit the loop's own script, limits or hook, or raise a limit you set.
+No model weights are changed and nothing rewrites itself unseen. The loop improves on two levels: inside a run it keeps only proven gains, and when a loop closes `loop.py` surfaces failed or undone rounds so the agent can record real project traps as short, evidence-backed lessons you can inspect or drop. Near-duplicates are merged, and the skill forbids editing `loop.py`, its state, limits, or hook from inside a loop.
 
 ## Install
 
 You need Python 3.8 or later on macOS, Linux or WSL. There is nothing else to install.
+
+### Antigravity
+
+Clone or copy the repo as a native plugin (includes the `Stop` hook in `hooks.json` and the `plugin.json` manifest):
+
+```bash
+git clone https://github.com/ronaldxdale09/dale-skill ~/.gemini/config/plugins/dynamic-loop
+```
+
+For workspace-only use in a single project, put it at `.agents/plugins/dynamic-loop` instead. For the skill alone without the early-exit hook, copy `skills/dynamic-loop` into `~/.gemini/config/skills/` or `.agents/skills/`.
 
 ### Claude Code
 
@@ -113,15 +133,16 @@ If your tool looks somewhere else, copy the same folder there. For Claude Code t
 
 ### What works where
 
-The skill and the script are the same everywhere. The difference is the hook that sends the agent back when it ends its turn too early. It does so up to three times in a row, so a session is never trapped, searches plugin and `~/.agents/skills` / `~/.claude/skills` install paths, and falls back to the project folder if the harness does not pass a session ID. Without it, the agent is only told not to.
+The skill and the script are the same everywhere. The difference is the hook that sends the agent back when it ends its turn too early. It does so up to three times in a row, so a session is never trapped, speaks both Claude/Codex (`"block"`) and Antigravity (`"continue"`) Stop hook contracts, searches plugin and `~/.agents/skills` / `~/.claude/skills` / `~/.gemini/config` install paths, and falls back to the project folder if the harness does not pass a session ID. Without it, the agent is only told not to.
 
-| Harness | Skill | Early-exit hook | How it was checked |
-| --- | --- | --- | --- |
-| Claude Code | Yes | Yes | Run for real |
-| Codex | Yes | Yes, with the plugin | Run for real, inside its sandbox |
-| Grok Build | Yes | No, its terminal app ignores what a Stop hook returns | From its docs, not run |
-| OpenCode | Yes | No | Run for real |
-| Cursor and others that read `~/.agents/skills` | Yes | No | From their docs, not run |
+| Harness | Skill | Early-exit hook |
+| --- | --- | --- |
+| Antigravity | Yes | Yes, via root `plugin.json` + `hooks.json` (`continue` contract) |
+| Claude Code | Yes | Yes, via plugin or `SKILL.md` Stop hook (`block` contract) |
+| Codex | Yes | Yes, with the plugin |
+| OpenCode | Yes | Prompt-only (no Stop hook override) |
+| Grok Build | Yes | Prompt-only (Stop hook return values are ignored) |
+| Cursor and other `SKILL.md` tools | Yes | Prompt-only |
 
 ## Use
 
@@ -137,7 +158,7 @@ Say what should be true, or what should improve—best suited for multi-round op
 A loop is judged in one of three ways:
 
 - **Check**: a command that passes only when the goal is met.
-- **Measure**: a command that prints a number to raise or lower, with a check as a guard for what must not break. With no target, three different ideas in a row have to miss before `done` accepts it (`--patience N` changes that; pass `--patience 5` for open-ended "as good as you can" goals).
+- **Measure**: a command that prints a number to raise or lower, with a check as a guard for what must not break. With no target, three different ideas in a row have to miss before `done` accepts it, or five when you pass `--minutes` (`--patience N` changes that).
 - **Judge**: for things no command can tell, what a fresh reader should look at. It needs a passing verdict from a separate reader, which is void as soon as the work changes (respecting `.gitignore` in git repos). If a harness cannot spawn a fresh reader, the loop stops with `needs-user` when independent judgment is needed.
 
 By default it stops after 30 rounds or 8 hours. Give a budget in your request (rounds, hours or minutes—supported on both `start` and `resume`) to change that.
@@ -149,36 +170,6 @@ By default it stops after 30 rounds or 8 hours. Give a budget in your request (r
 - `loop.py clean [--days 30]` prunes old closed loops and stale hook markers without touching open loops or `lessons.json`.
 
 Starting a loop does not give it permission to push, deploy, delete data, spend money or message anyone.
-
-### A real run
-
-From a test with Codex on a small `unique()` function, with a benchmark that counts comparisons:
-
-```
-start     score 40000
-round 1   use a set for hashable values              new best 200
-prove     broke: reversed first-seen order           noticed
-done      measured again, 32,768 sequences compared  score 200
-```
-
-## Does it help?
-
-Not shown yet. The same small model (Claude Haiku) did the same tasks with the skill and without it, and hidden cases decided:
-
-| | Without | With |
-| --- | --- | --- |
-| Set 1: six well-defined tasks, twice each | 10 of 12 passed | 10 of 12 passed |
-| Set 2: five open-ended tasks, three times each | 8 of 15 passed | 7 of 15 passed |
-| Average cost of a run in set 2 | $0.008 | $0.013 |
-
-- With so few runs, one task more or less is noise. What the numbers do show is no clear gain, at about 60% more cost.
-- The agents mostly solved each task in one round, so there was little looping to benefit from. On `fit`, where more rounds should have helped, they stopped too early with the skill as well.
-- Set 1 was mostly too easy, and its `shop` task was worded ambiguously. It ran on an earlier version of the skill, which agents often called without opening a loop. A hook now asks for one. A first start of set 2 was stopped for that fix and run again from the beginning in both groups.
-- In a separate run that was asked for 6 to 9 rounds, the agent did seven and undid four. It turned down a benchmark gain that did not hold on other data, and `prove` exposed a weak guard, which it then fixed. Its saved lesson did not help the next run.
-
-So use it when you want a checked result, a record of what was tried and a guard against false "done" claims. Do not expect better answers on tasks an agent already solves in one go.
-
-To test whether the newer checkpointing, `--patience`, and lesson changes beat a bare agent, [`evals/heldout.py`](evals/heldout.py) adds five unseen optimization tasks with a pre-registered permutation test (`p < 0.05`), and [`evals/lessons.py`](evals/lessons.py) tests cross-run lesson transfer on a hidden build-sync trap. All eval scripts and raw results are in [`evals/`](evals).
 
 ## Checks that mean something
 
@@ -197,25 +188,27 @@ python3 skills/dynamic-loop/scripts/test_loop.py
 python3 evals/sabotage.py
 ```
 
-## What it cannot do
+## Boundaries
 
-- It stops mistakes and shortcuts, not an agent set on cheating. An agent that can run commands could edit the loop's own files.
-- It cannot know whether a check is the right one for your goal. Read the check in the report.
-- It records who gave a verdict and rejects obvious self-names, but cannot prove that a separate reader gave it.
-- Checkpoints skip files larger than 10 MB and `restore` refuses to clobber a moved git `HEAD` without `--force`.
-- Refusals can be overridden with a reason, which goes in the log and the report.
+- Designed to catch mistakes, shortcuts, and premature stops in normal workflows—not a security sandbox against an adversarial agent with full shell access.
+- Enforces that checks run, fail when broken, and stay untouched; reviewing that the check itself matches your intent remains part of the final report.
+- Records who gave a `--judge` verdict and rejects self-names; independent reader isolation depends on the host harness.
+- Checkpoints skip files larger than 10 MB, and `restore` refuses to overwrite across a moved git `HEAD` unless `--force` is passed.
+- Any refusal can be overridden with an explicit reason, which is logged in `log.tsv` and surfaced in the final report.
 
 ## Where it keeps things
 
 Each loop has a folder in `~/.dynamic-loop` with its state, content-addressed `blobs/` and `checkpoints/` (`start` and `best`), the output of every check and a `log.tsv` with one row for each decision. Run `loop.py clean` to prune old closed loops and stale hook markers. If a sandbox blocks `~/.dynamic-loop`, it uses `.dynamic-loop` in your project, which git ignores. Set `DYNAMIC_LOOP_HOME` to choose another place. The script sends nothing over the network.
 
 ```
+plugin.json              Antigravity plugin manifest
+hooks.json               Antigravity Stop hook
 skills/dynamic-loop/
   SKILL.md               how the agent runs the loop
   moves.md               steps for the harder moves
   scripts/loop.py        check, score, checkpoints, limits, lessons, log and hook
-  scripts/test_loop.py   what loop.py promises (72 tests)
-hooks/hooks.json         the early-exit hook for plugin installs
+  scripts/test_loop.py   what loop.py promises
+hooks/hooks.json         Claude Code / Codex Stop hook for plugin installs
 evals/                   mutation checks (sabotage.py), A/B & held-out evals
 .claude-plugin/          Claude Code packaging
 .codex-plugin/ .agents/  Codex packaging

@@ -6,7 +6,7 @@ hooks:
   Stop:
     - hooks:
         - type: command
-          command: 'for d in "${CLAUDE_SKILL_DIR:-/none}" "${CLAUDE_PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${CODEX_PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${CLAUDE_PROJECT_DIR:-.}/.agents/skills/dynamic-loop" "${CLAUDE_PROJECT_DIR:-.}/.claude/skills/dynamic-loop" "$HOME/.agents/skills/dynamic-loop" "$HOME/.claude/skills/dynamic-loop"; do f="$d/scripts/loop.py"; if [ -f "$f" ]; then exec python3 "$f" hook --called; fi; done'
+          command: 'for d in "${CLAUDE_SKILL_DIR:-/none}" "${CLAUDE_PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${CODEX_PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${PLUGIN_ROOT:-/none}/skills/dynamic-loop" "${CLAUDE_PROJECT_DIR:-.}/.agents/skills/dynamic-loop" "${CLAUDE_PROJECT_DIR:-.}/.claude/skills/dynamic-loop" "$HOME/.agents/skills/dynamic-loop" "$HOME/.claude/skills/dynamic-loop" "$HOME/.gemini/config/plugins/dynamic-loop/skills/dynamic-loop" "$HOME/.gemini/config/skills/dynamic-loop"; do f="$d/scripts/loop.py"; if [ -f "$f" ]; then exec python3 "$f" hook --called; fi; done'
           timeout: 20
 ---
 
@@ -56,7 +56,7 @@ loop.py clean [--days 30]
 	| The goal is | Use | It can close when |
 	| --- | --- | --- |
 	| True or false | `--check`, a command that passes only when the goal is met | it passes, and was seen to fail |
-	| A number to improve | `--measure`, a command whose last line holds that one number, with `--check` as a guard that passes now and must keep passing | it is at its best score and meets the target. With no target, three different ideas in a row have to miss first (pass `--patience 5` for open-ended "as good as you can" goals) |
+	| A number to improve | `--measure`, a command whose last line holds that one number, with `--check` as a guard that passes now and must keep passing | it is at its best score and meets the target. With no target, three different ideas in a row have to miss first, or five when you pass `--minutes` |
 	| Something no command can tell | `--judge`, what a fresh reader looks at | a reader who did not do the work passes it as it is now. If your harness cannot spawn a fresh reader, stop with `needs-user` when independent judgment is needed |
 
 3. Open the loop. `--protect` what defines success, such as tests and benchmarks (even if your test runner takes no path argument). `--work` is what you are there to change. Every file the command names has to be one or the other, also a test you have yet to write.
@@ -75,7 +75,7 @@ loop.py clean [--days 30]
 4. Exploring, solving and trying ideas are rounds too. Do them inside the loop.
 5. Read the starting result and any lessons it prints. Drop a lesson that this run shows to be wrong.
 
-The limits are 30 rounds and 8 hours. When the user gives a time, pass it as `--minutes`, and set `--target` only when the user gave a number. You cannot feel time pass: the clock `loop.py` prints is the only one to go by, and there is usually far more left than you think.
+The limits are 30 rounds and 8 hours. When the user gives a time, pass it as `--minutes`, less a tenth to finish in, and set `--target` only when the user gave a number. You cannot feel time pass: the clock `loop.py` prints is the only one to go by, and there is usually far more left than you think.
 
 ## Each round
 
@@ -132,7 +132,7 @@ When it closes, ask what would have saved rounds. If a later loop here would nee
 
 ## Rules in every round
 
-The user's words come first, with their instruction files (CLAUDE.md, AGENTS.md) and memory. Then this file.
+The user's words come first, with their instruction files (CLAUDE.md, AGENTS.md, GEMINI.md) and memory. Then this file.
 
 - Settle a question by running something, not by asking. For a value that can be changed later, pick the likeliest, go on, and list it in the report.
 - Starting a loop is not permission to push, deploy, delete data, spend money, change a shared setting or message anyone.

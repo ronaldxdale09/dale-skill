@@ -13,6 +13,9 @@ import tempfile
 SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "skills", "dynamic-loop", "scripts")
 # The code as it is, and the code broken.
 BREAKS = [
+    ('        if state_of_work(loop) == loop["checked"]:', '        if False:'),
+    ('code == 0, state_of_work(loop)\n', 'code == 0, ""\n'),
+    ('args.patience = 5 if args.minutes else 3', 'args.patience = 3'),
     ('    if args.to != "undone":\n        capture_checkpoint(loop, "undone")', '    pass'),
     ('if not loop["work"] and not args.whole_project:', 'if False:'),
     ('                    if os.path.getsize(full) > MAX_CHECKPOINT_BYTES:', '                    if False:'),
@@ -175,6 +178,12 @@ BREAKS = [
      '    if False:'),
     ('        folder_session = "folder:" + project()\n        loop = next((one for one in all_loops if one["session"] == folder_session and one["status"] in OPEN), None)',
      '        loop = None'),
+    ('decision = "continue" if antigravity else "block"',
+     'decision = "block"'),
+    ('if antigravity and event.get("terminationReason") not in (None, "", "NO_TOOL_CALL"):',
+     'if False:'),
+    ('if event.get("fullyIdle") is False:',
+     'if False:'),
 ]
 
 
@@ -196,6 +205,9 @@ def missed(change):
 
 
 if __name__ == "__main__":
+    # With a test that already fails, every break would look caught.
+    if subprocess.run([sys.executable, "-B", "test_loop.py"], cwd=SCRIPTS, capture_output=True).returncode:
+        sys.exit("the tests fail before anything is broken. Fix them first.")
     with concurrent.futures.ThreadPoolExecutor(max(2, (os.cpu_count() or 4) - 2)) as pool:
         problems = [problem for problem in pool.map(missed, BREAKS) if problem]
     print("\n".join(problems + ["%d breaks, %d not caught" % (len(BREAKS), len(problems))]))

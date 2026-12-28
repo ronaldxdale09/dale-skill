@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "for d in \"${CLAUDE_PLUGIN_ROOT:-/none}/skills/dynamic-loop\" \"${CODEX_PLUGIN_ROOT:-/none}/skills/dynamic-loop\" \"${CLAUDE_SKILL_DIR:-/none}\" \"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/dynamic-loop\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/dynamic-loop\" \"$HOME/.agents/skills/dynamic-loop\" \"$HOME/.claude/skills/dynamic-loop\"; do f=\"$d/scripts/loop.py\"; if [ -f \"$f\" ]; then exec python3 \"$f\" hook; fi; done",
+            "command": "for d in \"${CLAUDE_PLUGIN_ROOT:-/none}/skills/dynamic-loop\" \"${CODEX_PLUGIN_ROOT:-/none}/skills/dynamic-loop\" \"${PLUGIN_ROOT:-/none}/skills/dynamic-loop\" \"${CLAUDE_SKILL_DIR:-/none}\" \"${CLAUDE_PROJECT_DIR:-.}/.agents/skills/dynamic-loop\" \"${CLAUDE_PROJECT_DIR:-.}/.claude/skills/dynamic-loop\" \"$HOME/.agents/skills/dynamic-loop\" \"$HOME/.claude/skills/dynamic-loop\" \"$HOME/.gemini/config/plugins/dynamic-loop/skills/dynamic-loop\" \"$HOME/.gemini/config/skills/dynamic-loop\"; do f=\"$d/scripts/loop.py\"; if [ -f \"$f\" ]; then exec python3 \"$f\" hook; fi; done",
             "timeout": 20
           }
         ]

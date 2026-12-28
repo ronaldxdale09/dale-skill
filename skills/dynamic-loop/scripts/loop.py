@@ -39,7 +39,7 @@ MAX_CHECKPOINT_BYTES = 10 * 1024 * 1024
 # What a loop saved by an older version does not have yet.
 DEFAULTS = {"measure": "", "better": "", "target": None, "min_gain": 0, "baseline": None, "best": None, "best_round": 0,
             "score": None, "seen_failing": False, "proved": 0, "verdict": "", "blocked_at": 0, "work": [], "read": "", "outputs": [],
-            "patience": 0, "misses": 0, "tried": [], "tuned": 0}
+            "patience": 0, "misses": 0, "tried": [], "tuned": 0, "checked": ""}
 # A command that names a program not written yet is about to be judged by it.
 PROGRAM = re.compile(r"\.(py|js|ts|jsx|tsx|mjs|cjs|rb|go|rs|java|kt|swift|sh|php|c|cc|cpp|cs|ex|exs|lua|pl|sql)$")
 SKIPPED_FOLDERS = {
@@ -57,7 +57,7 @@ SELF_READERS = {"me", "myself", "self", "author", "same", "i", "agent", "assista
 # Each harness names the session in its own variable. Codex comes first because it is often started from another one.
 SESSION_VARIABLES = (
     "CODEX_THREAD_ID", "GROK_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
-    "OPENCODE_SESSION_ID", "CURSOR_SESSION_ID", "ANTIGRAVITY_SESSION_ID",
+    "OPENCODE_SESSION_ID", "CURSOR_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_SESSION_ID",
 )
 
 
@@ -448,7 +448,7 @@ def run_check(loop, label):
     if label.isdigit() and label != "0":
         loop["same"] = loop["same"] + 1 if mark == loop["mark"] else 1
     broke = loop["passed"] and code != 0
-    loop["mark"], loop["passed"] = mark, code == 0
+    loop["mark"], loop["passed"], loop["checked"] = mark, code == 0, state_of_work(loop)
     # A test that is not written yet, or a command that cannot run, has not failed at anything.
     loop["seen_failing"] = loop["seen_failing"] or not (code in (0, 126, 127) or missing(loop))
     loop["last_line"] = show(code, text, path)
@@ -743,6 +743,9 @@ def start(args):
         fail("--hours must be positive and --minutes cannot be negative.")
     if args.check_timeout < 1:
         fail("--check-timeout must be at least 1 second.")
+    if args.patience is None:
+        # Whoever gave a time wants it used.
+        args.patience = 5 if args.minutes else 3
     if args.min_gain < 0 or args.patience < 0:
         fail("--min-gain and --patience cannot be negative.")
     cwd = os.path.abspath(args.cwd)
@@ -959,6 +962,9 @@ def prove(args):
     show(code, text, path)
     if code in (0, 126, 127):
         log(loop, "prove", "broke: " + args.broke, "does the check notice", path, "NOT noticed")
+        if state_of_work(loop) == loop["checked"]:
+            fail("nothing was broken: the work is the same as when the check passed. Make the break in the work, see it with "
+                 "diff, then run prove again before you put it back.")
         fail("the check did not notice (%s). It does not test that. Put the work back, then make the check test the "
              "real behaviour." % args.broke)
     loop["proved"] += 1
@@ -1133,13 +1139,13 @@ def status(args):
         print("No loops here.")
 
 
-def ask_for_a_loop(name):
+def ask_for_a_loop(name, decision="block"):
     """The skill was called and the turn is ending without a loop. Say so once in a session, then leave it."""
     path = os.path.join(writable_home(), "asked-" + hashlib.sha256(name.encode()).hexdigest()[:16])
     if not os.path.exists(path):
         with open(path, "w"):
             pass
-        print(json.dumps({"decision": "block", "reason": (
+        print(json.dumps({"decision": decision, "reason": (
             "dynamic-loop: the user called this skill, but no loop was opened, so nothing here is proven. Open one now "
             "with loop.py start and a check or measure of the real goal. Then see whether the work can still be made "
             "better, and close it with done or stop. If the user only asked for a status or an answer, end the turn.")}))
@@ -1180,9 +1186,15 @@ def hook(args):
         event = json.load(sys.stdin)
     except ValueError:
         return
-    if os.path.isdir(event.get("cwd") or ""):
-        os.chdir(event["cwd"])
-    sid = event.get("session_id")
+    antigravity = args.antigravity or "conversationId" in event or "hookEventName" in event
+    decision = "continue" if antigravity else "block"
+    # Never trap a turn that ended because the user canceled or the harness hit a hard error or limit.
+    if antigravity and event.get("terminationReason") not in (None, "", "NO_TOOL_CALL"):
+        return
+    target_cwd = event.get("cwd") or next((p for p in (event.get("workspacePaths") or []) if os.path.isdir(p)), "")
+    if os.path.isdir(target_cwd):
+        os.chdir(target_cwd)
+    sid = event.get("session_id") or event.get("conversationId")
     all_loops = loops()
     mine = [loop for loop in all_loops if sid and loop["session"] == sid]
     loop = next((loop for loop in mine if loop["status"] in OPEN), None)
@@ -1191,10 +1203,12 @@ def hook(args):
         loop = next((one for one in all_loops if one["session"] == folder_session and one["status"] in OPEN), None)
     if not loop:
         if args.called and not mine and sid:
-            ask_for_a_loop(sid)
+            ask_for_a_loop(sid, decision=decision)
         return
     wakes = [task for task in event.get("background_tasks") or [] if task.get("status") == "running"]
     wakes += event.get("session_crons") or []
+    if event.get("fullyIdle") is False:
+        wakes.append({"status": "running"})
     # Something running in the background, such as a dev server, only matters to a loop that said it is waiting.
     if spent(loop) or (wakes and loop["status"] == "waiting"):
         return
@@ -1213,7 +1227,7 @@ def hook(args):
         reason = ("The loop is still open. Goal: %s. %s. Last result: %s. Run the next round, or close it: done if the "
                   "check passes, stop with a reason if it cannot go on or the user asked you to stop, wait if "
                   "something else has to finish first." % (loop["goal"], progress(loop), loop["last_line"] or "none"))
-    print(json.dumps({"decision": "block", "reason": "dynamic-loop: " + reason}))
+    print(json.dumps({"decision": decision, "reason": "dynamic-loop: " + reason}))
 
 
 def main():
@@ -1233,8 +1247,8 @@ def main():
     one.add_argument("--rounds", type=int, default=30, help="most rounds before it must stop (30)")
     one.add_argument("--hours", type=float, default=8, help="most hours before it must stop (8)")
     one.add_argument("--minutes", type=float, default=0, help="the same in minutes, for a short budget")
-    one.add_argument("--patience", type=int, default=3,
-                     help="with a measure and no target: how many different ideas in a row must miss before done (3)")
+    one.add_argument("--patience", type=int,
+                     help="with a measure and no target: how many different ideas in a row must miss before done (3, or 5 with --minutes)")
     one.add_argument("--check-timeout", type=int, default=900, help="seconds the check may take (900)")
     one.add_argument("--cwd", default=os.getcwd(), help="where the check runs")
     one.set_defaults(run=start)
@@ -1308,6 +1322,7 @@ def main():
 
     one = commands.add_parser("hook", help="the Stop hook, called by the harness")
     one.add_argument("--called", action="store_true", help="this session called the skill, so it should have a loop")
+    one.add_argument("--antigravity", action="store_true", help="speak Antigravity's Stop hook JSON contract")
     one.set_defaults(run=hook)
 
     args = parser.parse_args()

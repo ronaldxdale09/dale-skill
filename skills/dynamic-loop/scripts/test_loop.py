@@ -11,7 +11,8 @@ import unittest
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loop.py")
 
 
-SESSIONS = ("CODEX_THREAD_ID", "GROK_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
+SESSIONS = ("CODEX_THREAD_ID", "GROK_SESSION_ID", "CLAUDE_CODE_SESSION_ID",
+            "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_SESSION_ID")
 
 
 class Loop(unittest.TestCase):
@@ -474,6 +475,7 @@ class Loop(unittest.TestCase):
         self.assertNotEqual(self.run_it("prove", "--broke", "already broken")[0], 0)
         self.write("result", "good\n")
         self.round()
+        self.write("result", "good, but not in a way the check can see\n")
         code, out = self.run_it("prove", "--broke", "something the check cannot see")
         self.assertNotEqual(code, 0)
         self.assertIn("did not notice", out)
@@ -651,6 +653,20 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.run_it("restore")[0], 0)
         self.assertEqual(self.read("work/cases/two"), "2")
 
+    def test_a_time_budget_asks_for_five_ideas_unless_told_otherwise(self):
+        self.write("size", "10")
+        for extra, wanted in ((("--minutes", "9"), "5 more"), (("--minutes", "9", "--patience", "1"), "1 more")):
+            self.run_it("start", "--goal", "g", "--measure", "cat size", "--better", "lower", "--work", "size", *extra)
+            self.assertIn(wanted + " different ideas", self.try_size("5" if wanted[0] == "5" else "4"))
+            self.run_it("stop", "--reason", "asked", "--note", "x")
+
+    def test_prove_says_when_nothing_was_broken(self):
+        self.write("result", "good")
+        self.run_it("start", "--goal", "g", "--check", "true", "--work", "result")
+        self.assertIn("nothing was broken", self.run_it("prove", "--broke", "a break that never landed")[1])
+        self.write("result", "bad")
+        self.assertIn("check did not notice", self.run_it("prove", "--broke", "the result")[1])
+
     def code_loop(self):
         self.write("work.py", "RATE = 10\nprint(RATE)\n")
         code, out = self.run_it("start", "--goal", "g", "--measure", "python3 -B work.py", "--better", "lower", "--patience",
@@ -809,6 +825,48 @@ class Loop(unittest.TestCase):
         self.assertEqual(len([d for d in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, d))]), 1)
         self.assertIn("Keep me", self.run_it("lesson")[1])
         self.assertNotEqual(self.run_it("clean", "--days", "-1")[0], 0)
+
+    def test_antigravity_stop_hook_contract_and_manifests(self):
+        # Antigravity emits camelCase payloads and expects decision == "continue".
+        self.variable = "ANTIGRAVITY_CONVERSATION_ID"
+        self.begin()
+        event = {"conversationId": "one", "workspacePaths": [self.work], "terminationReason": "NO_TOOL_CALL",
+                 "fullyIdle": True, "hookEventName": "Stop"}
+        out = json.loads(self.run_it("hook", "--antigravity", stdin=json.dumps(event), session="")[1])
+        self.assertEqual(out["decision"], "continue")
+        self.assertIn("still open", out["reason"])
+        # User cancel, error, or limit terminations must never be blocked.
+        for reason in ("USER_CANCELED", "ERROR", "MAX_TOKEN_BUDGET_EXCEEDED"):
+            stop_event = dict(event, terminationReason=reason)
+            self.assertEqual(self.run_it("hook", "--antigravity", stdin=json.dumps(stop_event), session="")[1], "")
+        # fullyIdle: false lets a waiting loop pause for background work, while active loops still continue.
+        self.assertEqual(json.loads(self.run_it("hook", stdin=json.dumps(dict(event, fullyIdle=False)), session="")[1])["decision"],
+                         "continue")
+        self.run_it("wait", "--for", "the background build")
+        self.assertEqual(self.run_it("hook", stdin=json.dumps(dict(event, fullyIdle=False)), session="")[1], "")
+        self.run_it("stop", "--reason", "asked", "--note", "done")
+        # Folder-session fallback works using workspacePaths when cwd is omitted.
+        self.write("result", "bad\n")
+        self.run_it("start", "--goal", "g", "--check", "grep -q good result", "--work", "result", session="")
+        out = json.loads(self.run_it("hook", stdin=json.dumps(dict(event, conversationId="conv-2")), session="")[1])
+        self.assertEqual(out["decision"], "continue")
+        self.run_it("stop", "--reason", "asked", "--note", "done", session="")
+        # Validate Antigravity root plugin.json and hooks.json when running from the repo tree.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT))))
+        plugin_path, hooks_path = os.path.join(root, "plugin.json"), os.path.join(root, "hooks.json")
+        if os.path.exists(plugin_path) and os.path.exists(hooks_path):
+            with open(plugin_path) as file:
+                manifest = json.load(file)
+            allowed = {"name", "description", "logo", "suggestedPrompts", "displayName", "version",
+                       "author", "homepage", "repository", "disabled"}
+            self.assertTrue(set(manifest).issubset(allowed))
+            self.assertEqual(manifest["name"], "dynamic-loop")
+            with open(hooks_path) as file:
+                hooks = json.load(file)
+            stop_handlers = hooks["dynamic-loop"]["Stop"]
+            self.assertIsInstance(stop_handlers, list)
+            self.assertEqual(stop_handlers[0]["type"], "command")
+            self.assertIn("--antigravity", stop_handlers[0]["command"])
 
 
 if __name__ == "__main__":

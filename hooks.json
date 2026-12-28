@@ -1,0 +1,11 @@
+{
+  "dynamic-loop": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python3 ./skills/dynamic-loop/scripts/loop.py hook --antigravity",
+        "timeout": 20
+      }
+    ]
+  }
+}
