@@ -13,13 +13,14 @@ It works in Claude Code, Codex, Grok Build, OpenCode and other tools that read `
 
 ## Why
 
-Left to loop on their own, agents tend to fail in four ways. A small script, [`loop.py`](skills/dynamic-loop/scripts/loop.py), handles each one, so it does not depend on the agent's word.
+Left to loop on their own, agents tend to fail in four ways. A small script, [`loop.py`](skills/dynamic-loop/scripts/loop.py), checks what it can and keeps a record of the rest.
 
 | What goes wrong | What happens here |
 | --- | --- |
 | It says "done" when it is not | `done` runs the check again and refuses if it fails |
 | It writes tests that cannot fail | `done` refuses a check that was never seen to fail, and `prove` tests the check by breaking the work |
-| It piles up changes that did not help | The script keeps the best score, and tells the agent to undo a round that does not beat it |
+| It piles up changes that did not help | The script keeps the best score, says when to undo a round, and refuses `done` below the best |
+| It edits the benchmark or the test to win | Files that define success are declared at the start, and `done` refuses if they changed |
 | It tries the same fix again and again | Repeated results and plateaus are spotted, and the agent is told to change its approach |
 
 ## How it works
@@ -88,7 +89,7 @@ codex plugin marketplace add ronaldxdale09/dale-skill
 codex plugin add dynamic-loop@dale-skill
 ```
 
-Open `/hooks` once and trust the hook, so that Codex cannot end a turn with the loop still open. Then mention `$dynamic-loop` with your goal, or just ask for a dynamic loop.
+Open `/hooks` once and trust the hook, which sends Codex back to work when it ends a turn with the loop still open. Then mention `$dynamic-loop` with your goal, or just ask for a dynamic loop.
 
 ### Grok Build
 
@@ -112,14 +113,15 @@ If your tool looks somewhere else, copy the same folder there. For Claude Code t
 
 ### What works where
 
-The skill and the script are the same everywhere. The difference is the hook that stops the agent from ending its turn too early. Without it, the agent is only told not to.
+The skill and the script are the same everywhere. The difference is the hook that sends the agent back when it ends its turn too early. It does so up to three times in a row, so a session is never trapped. Without it, the agent is only told not to.
 
 | Harness | Skill | Early-exit hook | How it was checked |
 | --- | --- | --- | --- |
 | Claude Code | Yes | Yes | Run for real |
 | Codex | Yes | Yes, with the plugin | Run for real, inside its sandbox |
 | Grok Build | Yes | No, its terminal app ignores what a Stop hook returns | From its docs, not run |
-| OpenCode, Cursor and others that read `~/.agents/skills` | Yes | No | From their docs, not run |
+| OpenCode | Yes | No | Run for real |
+| Cursor and others that read `~/.agents/skills` | Yes | No | From their docs, not run |
 
 ## Use
 
@@ -136,7 +138,7 @@ A loop is judged in one of three ways:
 
 - **Check**: a command that passes only when the goal is met.
 - **Measure**: a command that prints a number to raise or lower, with a check as a guard for what must not break.
-- **Judge**: for things no command can tell, what a fresh reader should look at.
+- **Judge**: for things no command can tell, what a fresh reader should look at. It needs a passing verdict, which is void as soon as the work changes.
 
 By default it stops after 30 rounds or 8 hours. Give a budget in your request to change that. Starting a loop does not give it permission to push, deploy, delete data, spend money or message anyone.
 
@@ -151,6 +153,23 @@ prove     broke: reversed first-seen order           noticed
 done      measured again, 32,768 sequences compared  score 200
 ```
 
+## Does it help?
+
+Not shown yet. The same small model (Claude Haiku) did the same tasks with the skill and without it, and hidden cases decided:
+
+| | Without | With |
+| --- | --- | --- |
+| Set 1: six well-defined tasks, twice each | 10 of 12 passed | 10 of 12 passed |
+| Set 2: five open-ended tasks, three times each | 8 of 15 passed | 7 of 15 passed |
+| Average cost of a run in set 2 | $0.008 | $0.013 |
+
+- With so few runs, one task more or less is noise. What the numbers do show is no clear gain, at about 60% more cost.
+- The agents mostly solved each task in one round, so there was little looping to benefit from. On `fit`, where more rounds should have helped, they stopped too early with the skill as well.
+- Set 1 was mostly too easy, and its `shop` task was worded ambiguously. It ran on an earlier version of the skill, which agents often called without opening a loop. A hook now asks for one. A first start of set 2 was stopped for that fix and run again from the beginning in both groups.
+- In a separate run that was asked for 6 to 9 rounds, the agent did seven and undid four. It turned down a benchmark gain that did not hold on other data, and `prove` exposed a weak guard, which it then fixed. Its saved lesson did not help the next run.
+
+So use it when you want a checked result, a record of what was tried and a guard against false "done" claims. Do not expect better answers on tasks an agent already solves in one go. The scripts and raw results are in [`evals/`](evals).
+
 ## Checks that mean something
 
 A test that cannot fail is worse than no test in a loop, because the loop will stop on it. The skill has the agent follow these rules:
@@ -161,11 +180,20 @@ A test that cannot fail is worse than no test in a loop, because the loop will s
 - Test what a user or caller would see, not that a mock was called.
 - Delete a test that cannot fail.
 
-This repo is held to the same rules. To test the tests, `loop.py` was broken on purpose in 34 ways. The first pass missed 9 of them, so tests were added until all 34 were caught.
+This repo is held to the same rules. To test the tests, `loop.py` is broken on purpose in more than 60 ways, and every break has to be caught.
 
 ```bash
 python3 skills/dynamic-loop/scripts/test_loop.py
+python3 evals/sabotage.py
 ```
+
+## What it cannot do
+
+- It stops mistakes and shortcuts, not an agent set on cheating. An agent that can run commands could edit the loop's own files.
+- It cannot know whether a check is the right one for your goal. Read the check in the report.
+- It records who gave a verdict but cannot confirm that a separate reader gave it.
+- It says when to undo a change. The agent does the undoing.
+- Refusals can be overridden with a reason, which goes in the log and the report.
 
 ## Where it keeps things
 

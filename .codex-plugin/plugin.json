@@ -1,6 +1,6 @@
 {
   "name": "dynamic-loop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Autonomous improvement loop: change one thing, measure it, keep only what is proven better, and carry the lessons into the next run.",
   "author": {
     "name": "Ronald Dale Fuentebella",

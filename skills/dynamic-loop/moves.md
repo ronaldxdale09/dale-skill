@@ -2,6 +2,7 @@
 
 Read only the section your row names. It gives the steps for the round. When to go again, wait or stop comes from the skill.
 
+- [Choose the check](#choose-the-check)
 - [Question the assumption](#question-the-assumption)
 - [Trace the failure](#trace-the-failure)
 - [See what is happening](#see-what-is-happening)
@@ -9,7 +10,19 @@ Read only the section your row names. It gives the steps for the round. When to 
 - [Compare the ways](#compare-the-ways)
 - [Share the work](#share-the-work)
 - [Break it down](#break-it-down)
+- [Wait](#wait)
 - [Look at the real thing](#look-at-the-real-thing)
+
+## Choose the check
+
+Before you open the loop.
+
+1. Test the real thing: the page, the file, the answer, not a stand-in for it.
+2. Write down what the user asked for that the check would not notice, such as an edge case, a second caller or a slower path. Add it to the check, or look at it by hand before `done`.
+3. For a number, run the measure three times. Set `--min-gain` above what it moves by itself, or make it steadier.
+4. Ask what would pass the check or raise the number without helping anyone. Put that in the guard. Where you can, keep some cases aside, do not look at them during the loop, and run them once before `done`.
+5. Protect the files that decide. Name a test you have yet to write as well. Write it in the first round and see it fail on the work as it is, because from then on it is held.
+6. Time it. If it takes longer than your harness lets a command run, make it shorter, or run each round in the background.
 
 ## Question the assumption
 
@@ -87,6 +100,15 @@ For work that turned out much bigger than it looked.
 5. When the same change has to be made in many places, write a script that makes it and a check that finds what it missed.
 6. Finish and check one piece before you start the next. Each is a round of its own.
 7. At the end, check the whole thing, because pieces that work alone can break each other.
+
+## Wait
+
+For when something is still running and nothing else is useful. Record the round with `--no-check "still running"`.
+
+- **Your harness wakes you when a background command ends** (Claude Code does). Start one that ends when the thing happens, run `loop.py wait --for "..."` and end the turn. For something only time will bring, schedule a wake that runs this skill with `resume`.
+- **It does not.** Run the command in the foreground with a time limit. If it takes longer than you are allowed, run `loop.py wait --for "..."`, end the turn, and tell the user what you are waiting for and that `resume` goes on from here.
+
+Never sit in a sleep loop checking. On waking, start at Look, because the world has moved.
 
 ## Look at the real thing
 

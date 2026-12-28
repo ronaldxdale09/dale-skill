@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loop.py")
@@ -37,14 +38,22 @@ class Loop(unittest.TestCase):
 
     def begin(self, *extra, check="cat result; grep -q good result"):
         self.write("result", "bad\n")
-        code, out = self.run_it("start", "--goal", "The result is good", "--check", check, *extra)
+        code, out = self.run_it("start", "--goal", "The result is good", "--check", check, *extra,
+                               "--work", "result")
         self.assertEqual(code, 0, out)
         return out
 
     def round(self, did="tried", **options):
         return self.run_it("round", "--did", did, "--why", "last result", **options)
 
-    def stop_event(self, session="one", tasks=(), crons=()):
+    def stop_event(self, session="one", tasks=(), crons=(), later=True):
+        """An attempt to end the turn. It comes well after the last one unless later is False."""
+        for folder in os.listdir(self.home) if later else ():
+            path = os.path.join(self.home, folder, "state.json")
+            with open(path) as file:
+                state = json.load(file)
+            with open(path, "w") as file:
+                json.dump(dict(state, blocked_at=0), file)
         event = {"session_id": session, "background_tasks": list(tasks), "session_crons": list(crons)}
         out = self.run_it("hook", stdin=json.dumps(event), session="")[1]
         return json.loads(out)["reason"] if out.strip() else None
@@ -69,7 +78,7 @@ class Loop(unittest.TestCase):
 
     def test_a_check_that_passes_before_any_work_is_questioned(self):
         self.write("result", "good\n")
-        out = self.run_it("start", "--goal", "g", "--check", "grep -q good result")[1]
+        out = self.run_it("start", "--goal", "g", "--check", "grep -q good result", "--work", "result")[1]
         self.assertIn("passes before any work", out)
 
     def test_repeats_are_noticed_though_times_and_paths_differ(self):
@@ -153,11 +162,11 @@ class Loop(unittest.TestCase):
         self.assertEqual(self.run_it("start", "--goal", "Reads clearly", "--judge", "a new reader")[0], 0)
         self.assertEqual(self.round()[0], 0)
         self.assertNotEqual(self.run_it("done")[0], 0)
-        self.assertEqual(self.run_it("done", "--evidence", "a fresh reader had no questions")[0], 0)
 
     def improve(self, *extra, start="10", better="lower"):
         self.write("size", start)
-        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "cat size", "--better", better, *extra)
+        code, out = self.run_it("start", "--goal", "Smaller", "--measure", "cat size", "--better", better, *extra,
+                               "--work", "size", "result")
         self.assertEqual(code, 0, out)
 
     def try_size(self, size):
@@ -205,6 +214,187 @@ class Loop(unittest.TestCase):
         self.assertNotEqual(self.run_it("done", "--evidence", "x")[0], 0)
         self.write("size", "6")
         self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_done_is_refused_below_the_best_unless_explained(self):
+        self.improve()
+        self.try_size("5")
+        self.try_size("9")
+        self.assertIn("best was 5", self.run_it("done", "--evidence", "x")[1])
+        self.assertEqual(self.run_it("done", "--evidence", "x", "--worse-than-best", "5 lost data")[0], 0)
+
+    def test_every_file_in_the_command_must_be_called_yardstick_or_work(self):
+        os.makedirs(os.path.join(self.work, "bench"))
+        self.write("bench/run.sh", "echo 10")
+        self.write("size", "1")
+        begin = ("start", "--goal", "g", "--measure", "cat size >&2; bash bench/run.sh", "--better", "lower")
+        self.assertIn("bench/run.sh", self.run_it(*begin, "--work", "size")[1])
+        self.assertIn("size", self.run_it(*begin, "--protect", "bench")[1].split("Use --protect")[0])
+        self.assertEqual(self.run_it(*begin, "--protect", "bench", "--work", "size")[0], 0)
+        self.write("bench/run.sh", "echo 0")
+        self.assertIn("Changed since the start", self.round()[1])
+        self.assertNotEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_a_judged_goal_needs_a_pass_on_the_work_as_it_is_now(self):
+        self.run_it("start", "--goal", "Reads clearly", "--judge", "a new reader")
+        say = lambda result: self.run_it("verdict", result, "--by", "a fresh helper", "--found", "their words")
+        self.assertNotEqual(self.run_it("done", "--evidence", "I like it")[0], 0)
+        say("fail")
+        self.assertNotEqual(self.run_it("done", "--evidence", "x")[0], 0)
+        say("pass")
+        self.round("changed it after they read it")
+        self.assertNotEqual(self.run_it("done", "--evidence", "x")[0], 0)
+        say("pass")
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_a_verdict_is_void_when_the_work_changes_without_a_round(self):
+        for named in ((), ("--work", "result")):
+            self.write("result", "a text")
+            self.run_it("start", "--goal", "Reads clearly", "--judge", "a new reader", *named)
+            self.run_it("verdict", "pass", "--by", "a fresh helper", "--found", "clear")
+            self.write("result", "garbage")
+            self.assertIn("none has passed", self.run_it("done", "--evidence", "x")[1])
+            self.run_it("stop", "--reason", "asked", "--note", "x")
+
+    def test_a_test_not_written_yet_has_not_failed_and_is_held_once_written(self):
+        begin = ("start", "--goal", "g", "--check", "python3 new_test.py")
+        self.assertIn("new_test.py", self.run_it(*begin)[1])
+        self.assertEqual(self.run_it(*begin, "--protect", "new_test.py")[0], 0)
+        self.write("new_test.py", "assert True")
+        self.assertIn("PASS", self.round("wrote a test that cannot fail")[1])
+        self.assertIn("never failed", self.run_it("done", "--evidence", "x")[1])
+        self.write("new_test.py", "assert 1")
+        self.assertIn("Changed since the start", self.round()[1])
+
+    def test_a_test_written_first_then_met_can_close(self):
+        self.write("work.py", "answer = 1\n")
+        self.run_it("start", "--goal", "g", "--check", "python3 -B new_test.py", "--protect", "new_test.py")
+        self.write("new_test.py", "import work\nassert work.answer == 2\n")
+        self.assertIn("FAIL", self.round("wrote the test")[1])
+        self.write("work.py", "answer = 2\n")
+        self.assertIn("PASS", self.round()[1])
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_a_guard_must_pass_before_the_score_counts(self):
+        self.write("result", "bad\n")
+        self.write("size", "10")
+        out = self.run_it("start", "--goal", "g", "--measure", "cat size", "--better", "lower", "--check",
+                          "grep -q good result", "--work", "size", "result")[1]
+        self.assertIn("has to pass before", out)
+        self.assertIn("No loops here", self.run_it("status")[1])
+
+    def test_a_guard_that_never_failed_cannot_close_a_measured_loop(self):
+        self.write("result", "good\n")
+        self.improve("--check", "grep -q good result")
+        self.assertIn("prove", self.try_size("5"))
+        self.assertIn("never failed", self.run_it("done", "--evidence", "x")[1])
+        self.write("result", "bad\n")
+        self.run_it("prove", "--broke", "the result")
+        self.write("result", "good\n")
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_reaching_the_target_counts_even_by_less_than_the_noise(self):
+        self.improve("--target", "9.5", "--min-gain", "3")
+        out = self.try_size("9")
+        self.assertIn("NEW BEST", out)
+        self.assertNotIn("Undo", out)
+        self.assertIn("Undo", self.try_size("8.5"))
+
+    def test_what_the_benchmark_writes_in_its_own_folder_is_not_an_edit(self):
+        os.makedirs(os.path.join(self.work, "bench"))
+        self.write("bench/run.sh", "cat size; date +%s%N$RANDOM > bench/last")
+        self.write("size", "10")
+        self.run_it("start", "--goal", "g", "--measure", "bash bench/run.sh", "--better", "lower", "--protect", "bench",
+                    "--work", "size")
+        self.assertNotIn("Changed", self.try_size("5"))
+        self.write("bench/extra", "new")
+        self.assertIn("bench/extra", self.round()[1])
+
+    def test_a_dev_server_does_not_let_an_active_loop_go(self):
+        self.begin()
+        self.assertIn("still open", self.stop_event(tasks=[{"id": "dev server", "status": "running"}]))
+
+    def test_the_last_round_of_a_judged_goal_still_allows_a_verdict(self):
+        self.run_it("start", "--goal", "g", "--judge", "a new reader", "--rounds", "1")
+        self.assertIn("Get a verdict", self.round()[1])
+        self.run_it("verdict", "pass", "--by", "a fresh helper", "--found", "clear")
+        self.assertEqual(self.run_it("done", "--evidence", "x")[0], 0)
+
+    def test_giving_up_on_the_script_ends_the_check_too(self):
+        self.begin()
+        env = dict(os.environ, DYNAMIC_LOOP_HOME=self.home, CLAUDE_CODE_SESSION_ID="slow")
+        for name in SESSIONS[:2]:
+            env.pop(name, None)
+        script = subprocess.Popen([sys.executable, SCRIPT, "start", "--goal", "g", "--check",
+                                   "echo > begun; sleep 1.5; echo > finished"], cwd=self.work, env=env,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while not os.path.exists(os.path.join(self.work, "begun")):
+            time.sleep(0.02)
+        script.terminate()
+        script.wait()
+        time.sleep(1.7)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "finished")))
+
+    def test_status_says_how_it_is_judged_and_what_came_last(self):
+        self.begin()
+        out = self.run_it("status")[1]
+        self.assertIn("check: cat result; grep -q good result", out)
+        self.assertIn("last result: bad", out)
+
+    def test_calling_the_skill_without_a_loop_is_said_once(self):
+        def end(session, *called):
+            return self.run_it("hook", *called, stdin=json.dumps({"session_id": session}))[1]
+        self.assertEqual(end("new"), "")
+        self.assertIn("no loop was opened", end("new", "--called"))
+        self.assertEqual(end("new", "--called"), "")
+        self.begin()
+        self.run_it("stop", "--reason", "asked", "--note", "x")
+        self.assertEqual(end("one", "--called"), "")
+
+    def test_a_verdict_does_not_stand_in_for_a_check(self):
+        self.begin()
+        self.assertNotEqual(self.run_it("verdict", "pass", "--by", "me", "--found", "fine")[0], 0)
+
+    def test_a_skipped_check_voids_the_last_pass(self):
+        self.begin()
+        self.write("result", "good\n")
+        self.assertIn("run: done", self.round()[1])
+        self.assertNotIn("run: done", self.run_it("round", "--did", "a", "--why", "b", "--no-check", "slow")[1])
+        self.write("result", "bad\n")
+        self.assertIn("has to pass first", self.run_it("prove", "--broke", "the result")[1])
+
+    def test_resume_works_from_below_and_never_opens_a_second_loop(self):
+        os.makedirs(os.path.join(self.work, ".git"))
+        os.makedirs(os.path.join(self.work, "deep"))
+        self.begin()
+        first = os.listdir(self.home)[0]
+        self.run_it("stop", "--reason", "asked", "--note", "x")
+        self.begin()
+        self.assertIn("already has an open loop", self.run_it("resume", first)[1])
+        self.work = os.path.join(self.work, "deep")
+        self.assertEqual(self.run_it("resume", session="two")[0], 0)
+
+    def test_two_installed_hooks_count_as_one_attempt(self):
+        self.begin()
+        for _ in range(3):
+            self.assertIsNotNone(self.stop_event())
+            self.assertIsNotNone(self.stop_event(later=False))
+        self.assertIsNone(self.stop_event())
+
+    def test_a_loop_saved_by_an_older_version_still_works(self):
+        self.write("rule", "good")
+        self.begin("--protect", "rule")
+        path = os.path.join(self.home, os.listdir(self.home)[0], "state.json")
+        with open(path) as file:
+            state = json.load(file)
+        for name in ("home", "blocked_at", "verdict", "measure", "score"):
+            del state[name]
+        state["protect"] = {name: mark for files in state["protect"].values() for name, mark in files.items()}
+        with open(path, "w") as file:
+            json.dump(state, file)
+        self.assertIn("still open", self.stop_event(later=False))
+        self.assertNotIn("Changed", self.round()[1])
+        self.write("rule", "bad")
+        self.assertIn("Changed", self.round()[1])
 
     def test_a_plateau_is_said(self):
         self.improve()
@@ -261,17 +451,21 @@ class Loop(unittest.TestCase):
         self.try_size("10")
         self.assertNotIn("No new best", self.try_size("8") + self.try_size("9"))
 
-    def test_the_score_is_the_last_number_and_only_when_the_measure_worked(self):
-        self.improve(start="run 1 of 3: 10")
-        self.assertIn("NEW BEST", self.try_size("run 9 of 9: 7"))
+    def test_the_score_is_the_one_number_on_the_last_line_and_only_when_the_measure_worked(self):
+        self.improve(start="warming up 3\np95 1,250.5ms")
+        self.assertIn("score: 1200,", self.try_size("1,200"))
+        for unclear in ("p95: 120ms (n=50)", "85/100", "loss nan 3", "1e999", "none", ""):
+            self.assertIn("score: none", self.try_size(unclear))
+        self.assertIn("score: -3.5,", self.try_size("-3.5"))
         self.run_it("stop", "--reason", "asked", "--note", "x")
-        self.run_it("start", "--goal", "g", "--measure", "cat size; test ! -f crashed", "--better", "lower")
+        self.run_it("start", "--goal", "g", "--measure", "cat size; test ! -f crashed", "--better", "lower",
+                    "--work", "size")
         self.write("crashed", "")
         self.assertIn("score: none", self.try_size("0"))
 
     def test_a_check_that_always_passed_can_be_proved_by_a_break(self):
         self.write("result", "good\n")
-        self.run_it("start", "--goal", "g", "--check", "grep -q good result")
+        self.run_it("start", "--goal", "g", "--check", "grep -q good result", "--work", "result")
         self.write("result", "bad\n")
         self.assertEqual(self.run_it("prove", "--broke", "the result")[0], 0)
         self.assertNotEqual(self.run_it("prove", "--broke", "it is still broken")[0], 0)
@@ -280,7 +474,8 @@ class Loop(unittest.TestCase):
 
     def test_a_check_that_cannot_run_did_not_notice_the_break(self):
         self.write("result", "good\n")
-        self.run_it("start", "--goal", "g", "--check", "test -f result || no-such-command-here")
+        self.run_it("start", "--goal", "g", "--check", "test -f result || no-such-command-here", "--work",
+                    "result")
         os.remove(os.path.join(self.work, "result"))
         self.assertNotEqual(self.run_it("prove", "--broke", "the result")[0], 0)
 
@@ -311,7 +506,7 @@ class Loop(unittest.TestCase):
         os.makedirs(os.path.join(self.work, ".git"))
         os.makedirs(os.path.join(self.work, "deep"))
         self.write("result", "bad\n")
-        self.run_it("start", "--goal", "g", "--check", "grep -q good result", session="")
+        self.run_it("start", "--goal", "g", "--check", "grep -q good result", "--work", "result", session="")
         top, self.work = self.work, os.path.join(self.work, "deep")
         self.assertEqual(self.round(session="")[0], 0)
         self.work = os.path.join(self.temporary.name, "other")
