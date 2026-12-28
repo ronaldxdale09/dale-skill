@@ -1,0 +1,14 @@
+{
+  "name": "dale-skill",
+  "description": "Agent skills by Ronald Dale Fuentebella",
+  "owner": {
+    "name": "Ronald Dale Fuentebella"
+  },
+  "plugins": [
+    {
+      "name": "dynamic-loop",
+      "source": "./",
+      "description": "Autonomous improvement loop: change one thing, measure it, keep only what is proven better, and carry the lessons into the next run."
+    }
+  ]
+}

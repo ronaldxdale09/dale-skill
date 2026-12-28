@@ -1,0 +1,191 @@
+![dynamic-loop: keep going until it is proven](assets/banner.png)
+
+# dynamic-loop
+
+An autonomous improvement loop for coding agents. Give it a goal. The agent changes one thing, measures it, keeps it only if it is proven better, and decides the next move from what just happened. What it learns carries into the next run.
+
+It works in Claude Code, Codex, Grok Build, OpenCode and other tools that read `SKILL.md` skills. MIT licensed.
+
+```
+/dynamic-loop Checkout works with an expired card
+/dynamic-loop Get the search benchmark under 120 ms without breaking a test
+```
+
+## Why
+
+Left to loop on their own, agents tend to fail in four ways. A small script, [`loop.py`](skills/dynamic-loop/scripts/loop.py), handles each one, so it does not depend on the agent's word.
+
+| What goes wrong | What happens here |
+| --- | --- |
+| It says "done" when it is not | `done` runs the check again and refuses if it fails |
+| It writes tests that cannot fail | `done` refuses a check that was never seen to fail, and `prove` tests the check by breaking the work |
+| It piles up changes that did not help | The script keeps the best score, and tells the agent to undo a round that does not beat it |
+| It tries the same fix again and again | Repeated results and plateaus are spotted, and the agent is told to change its approach |
+
+## How it works
+
+```mermaid
+flowchart LR
+    G(["Your goal<br/>+ past lessons"]) --> A["<b>Look</b><br/>at the last result"]
+    A --> B["<b>Decide</b><br/>and do one thing"]
+    B --> D{"Better?"}
+    D -- "no: undo" --> A
+    D -- "yes: keep" --> E{"Goal met?"}
+    E -- "not yet" --> A
+    E -- "yes" --> P{"Does the check<br/>notice a break?"}
+    P -- "no: fix the check" --> A
+    P -- "yes" --> F(["Done, with evidence<br/>+ new lessons"])
+```
+
+When it is blocked, out of budget or no longer worth it, the loop closes with an honest stop that says where things stand.
+
+The path is not fixed. After each round the agent picks from a table of moves. A few of them:
+
+| The last round showed | Next move |
+| --- | --- |
+| It got closer | Keep it, take the next smallest step |
+| No change, or worse | Undo it, try a different cause |
+| The same failure twice | Test the assumption both attempts shared |
+| No new best for three rounds | Stop tuning and question the approach |
+| It passed too easily | Suspect the check |
+
+### What "self-improving" means here
+
+Two loops, one inside the other:
+
+```mermaid
+flowchart LR
+    subgraph run ["Inside one run: the work gets better"]
+        direction LR
+        c["change"] --> m["measure"] --> k["keep the best,<br/>undo the rest"] --> c
+    end
+    subgraph runs ["Across runs: the loop gets better"]
+        direction LR
+        r["run"] --> l["lesson<br/>+ evidence"] --> n["next run<br/>starts ahead"] --> r
+    end
+    run --> runs
+```
+
+This borrows the shape of recursive self-improvement, not the full thing. No model is trained, and nothing rewrites itself unseen. Lessons are short notes in a file you can read, each needs evidence, and wrong ones get dropped. The skill tells the agent not to edit the loop's own script, limits or hook, or raise a limit you set.
+
+## Install
+
+You need Python 3.8 or later on macOS, Linux or WSL. There is nothing else to install.
+
+### Claude Code
+
+```
+/plugin marketplace add ronaldxdale09/dale-skill
+/plugin install dynamic-loop@dale-skill
+```
+
+Installed this way, the command is `/dynamic-loop:dynamic-loop`. For plain `/dynamic-loop`, use the [any agent](#any-agent) install instead. Pick one of the two, not both.
+
+### Codex
+
+```bash
+codex plugin marketplace add ronaldxdale09/dale-skill
+codex plugin add dynamic-loop@dale-skill
+```
+
+Open `/hooks` once and trust the hook, so that Codex cannot end a turn with the loop still open. Then mention `$dynamic-loop` with your goal, or just ask for a dynamic loop.
+
+### Grok Build
+
+Grok Build reads skills from `~/.agents/skills`, which is where the next command puts it. Then type `/dynamic-loop`.
+
+### Any agent
+
+```bash
+npx skills add ronaldxdale09/dale-skill -g
+```
+
+Or without npm:
+
+```bash
+git clone https://github.com/ronaldxdale09/dale-skill
+mkdir -p ~/.agents/skills
+cp -R dale-skill/skills/dynamic-loop ~/.agents/skills/
+```
+
+If your tool looks somewhere else, copy the same folder there. For Claude Code that is `~/.claude/skills/`.
+
+### What works where
+
+The skill and the script are the same everywhere. The difference is the hook that stops the agent from ending its turn too early. Without it, the agent is only told not to.
+
+| Harness | Skill | Early-exit hook | How it was checked |
+| --- | --- | --- | --- |
+| Claude Code | Yes | Yes | Run for real |
+| Codex | Yes | Yes, with the plugin | Run for real, inside its sandbox |
+| Grok Build | Yes | No, its terminal app ignores what a Stop hook returns | From its docs, not run |
+| OpenCode, Cursor and others that read `~/.agents/skills` | Yes | No | From their docs, not run |
+
+## Use
+
+Say what should be true, or what should improve. The agent chooses the check, opens the loop and reports when it closes.
+
+| You type | It does |
+| --- | --- |
+| `/dynamic-loop <goal>` | Works until the goal is proven or it has to stop |
+| `/dynamic-loop status` | Shows where the loop stands |
+| `/dynamic-loop resume` | Goes on with an unfinished loop, even from another session |
+| `/dynamic-loop stop` | Closes it and says where it stands |
+
+A loop is judged in one of three ways:
+
+- **Check**: a command that passes only when the goal is met.
+- **Measure**: a command that prints a number to raise or lower, with a check as a guard for what must not break.
+- **Judge**: for things no command can tell, what a fresh reader should look at.
+
+By default it stops after 30 rounds or 8 hours. Give a budget in your request to change that. Starting a loop does not give it permission to push, deploy, delete data, spend money or message anyone.
+
+### A real run
+
+From a test with Codex on a small `unique()` function, with a benchmark that counts comparisons:
+
+```
+start     score 40000
+round 1   use a set for hashable values              new best 200
+prove     broke: reversed first-seen order           noticed
+done      measured again, 32,768 sequences compared  score 200
+```
+
+## Checks that mean something
+
+A test that cannot fail is worse than no test in a loop, because the loop will stop on it. The skill has the agent follow these rules:
+
+- See a test fail before trusting its pass.
+- Break the real behaviour once and confirm that the check notices.
+- Take expected values from the spec or a worked example, never from the code's own output.
+- Test what a user or caller would see, not that a mock was called.
+- Delete a test that cannot fail.
+
+This repo is held to the same rules. To test the tests, `loop.py` was broken on purpose in 34 ways. The first pass missed 9 of them, so tests were added until all 34 were caught.
+
+```bash
+python3 skills/dynamic-loop/scripts/test_loop.py
+```
+
+## Where it keeps things
+
+Each loop has a folder in `~/.dynamic-loop` with its state, the output of every check and a `log.tsv` with one row for each decision. If a sandbox blocks that folder, it uses `.dynamic-loop` in your project, which git ignores. Set `DYNAMIC_LOOP_HOME` to choose another place. The script sends nothing over the network.
+
+```
+skills/dynamic-loop/
+  SKILL.md               how the agent runs the loop
+  moves.md               steps for the harder moves
+  scripts/loop.py        check, score, limits, lessons, log and hook
+  scripts/test_loop.py   what loop.py promises
+hooks/hooks.json         the early-exit hook for plugin installs
+.claude-plugin/          Claude Code packaging
+.codex-plugin/ .agents/  Codex packaging
+```
+
+## Credits
+
+The banner was generated with GPT-6.3 through the Codex CLI.
+
+## License
+
+[MIT](LICENSE)

@@ -1,0 +1,27 @@
+{
+  "name": "dynamic-loop",
+  "version": "1.0.0",
+  "description": "Autonomous improvement loop: change one thing, measure it, keep only what is proven better, and carry the lessons into the next run.",
+  "author": {
+    "name": "Ronald Dale Fuentebella",
+    "url": "https://github.com/ronaldxdale09"
+  },
+  "homepage": "https://github.com/ronaldxdale09/dale-skill",
+  "repository": "https://github.com/ronaldxdale09/dale-skill",
+  "license": "MIT",
+  "keywords": [
+    "agent-skill",
+    "loop",
+    "self-improvement",
+    "verification"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Dynamic Loop",
+    "shortDescription": "Improve in proven rounds",
+    "longDescription": "Autonomous improvement loop: change one thing, measure it, keep only what is proven better, and carry the lessons into the next run.",
+    "developerName": "Ronald Dale Fuentebella",
+    "category": "Productivity"
+  }
+}
